@@ -35,6 +35,15 @@ def test_parse_sata_media_maps_to_ssd_or_hdd() -> None:
     assert storage_info_impl._parse_powershell_drive_type(_SATA_HDD_JSON) == "hdd"
 
 
+def test_cim_enum_values_and_missing_physical_disk() -> None:
+    parse = storage_info_impl._parse_powershell_drive_type
+    assert parse('{"BusType":17,"MediaType":null}') == "nvme"
+    assert parse('{"BusType":"17","MediaType":null}') == "nvme"
+    assert parse('{"BusType":7,"MediaType":4}') == "ssd"  # USB
+    assert parse('{"BusType":11,"MediaType":"3"}') == "hdd"  # SATA
+    assert parse('{"BusType":16,"MediaType":null}') is None  # Storage Spaces
+
+
 def test_parse_unknown_or_garbage_is_none() -> None:
     parse = storage_info_impl._parse_powershell_drive_type
     assert parse('{"BusType":"Unknown","MediaType":"Unspecified","FriendlyName":"x"}') is None
@@ -57,7 +66,9 @@ def test_powershell_argv_pins_noninteractive_json_query() -> None:
     argv = storage_info_impl._powershell_argv_for_drive("C")
     assert argv[:4] == ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
     assert "Get-Partition -DriveLetter C" in argv[4]
-    assert "Get-PhysicalDisk" in argv[4]
+    assert "$disk.BusType" in argv[4]
+    assert "Get-PhysicalDisk -UniqueId $disk.UniqueId" in argv[4]
+    assert "Get-Disk | Get-PhysicalDisk" not in argv[4]
     assert "ConvertTo-Json" in argv[4]
 
 

@@ -8,10 +8,15 @@ into batched ``scaled_dot_product_attention`` calls with one additive mask per g
 
 from __future__ import annotations
 
+import logging
 import math
+import sys
+from functools import lru_cache
 
 import torch
 from torch.nn import functional
+
+from ltx_core.devices import is_gfx1151
 
 # Element budget for one tile's [Nq, Nk] attention mask (bounds the mask
 # allocation and, on CPU, the math-backend score materialization).
@@ -66,7 +71,9 @@ def _group_mask(
     for starts, ends in rel_bounds:
         st = torch.tensor(starts, device=device)
         en = torch.tensor(ends, device=device)
-        kj = torch.arange(int(en.max()), device=device)
+        # The CPU plan already knows the key extent. Reading a GPU scalar
+        # here otherwise synchronizes every axis of every mask group.
+        kj = torch.arange(max(ends), device=device)
         bools.append((kj[None, :] >= st[:, None]) & (kj[None, :] < en[:, None]))
     visible = (
         bools[0][:, None, None, :, None, None]
@@ -80,6 +87,11 @@ def _group_mask(
     return mask.reshape(1, 1, nq, nk)
 
 
+@lru_cache(maxsize=1)
+def _log_compact_queries() -> None:
+    logging.getLogger(__name__).info("DiffVAE using compact 2x6x6 neighborhood query tiles on Windows gfx1151.")
+
+
 def na3d(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -87,6 +99,23 @@ def na3d(
     kernel_size: list[int] | tuple[int, ...],
     is_causal: list[bool] | None = None,
     scale: float | None = None,
+) -> torch.Tensor:
+    """NATTEN-compatible 3D attention on (batch, time, height, width, heads, head_dim) tensors."""
+    compact_queries = sys.platform == "win32" and is_gfx1151(q.device)
+    if compact_queries:
+        _log_compact_queries()
+    return _na3d(q, k, v, kernel_size, is_causal, scale, compact_queries=compact_queries)
+
+
+def _na3d(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    kernel_size: list[int] | tuple[int, ...],
+    is_causal: list[bool] | None = None,
+    scale: float | None = None,
+    *,
+    compact_queries: bool,
 ) -> torch.Tensor:
     """3D neighborhood attention over ``(B, T, H, W, NH, HD)`` tensors.
     ``scale`` defaults to ``head_dim**-0.5``. Pass ``scale=1.0`` when Q is already scaled.
@@ -104,9 +133,20 @@ def na3d(
     bounds = [_window_bounds(d, k_, c) for d, k_, c in zip(dims, kernels, causal, strict=True)]
     rocm = device.type == "cuda" and bool(torch.version.hip)
     per_head_budget = max(1, NA_SCORE_BUDGET // (batch * nh)) if rocm else NA_SCORE_BUDGET
-    tile_t, tile_h, tile_w = _pick_tiles(
+    query_tile = _pick_tiles(
         dims, [min(k_, d) for k_, d in zip(kernels, dims, strict=True)], per_head_budget,
     )
+
+    if compact_queries:
+        # Math SDPA prices a dense matrix for the union of the tile's windows.
+        # Small query tiles discard fewer masked scores. The full local keys for
+        # *every* query are still selected by the same bounds and mask below.
+        # Keep an axis whole if every query already sees its full extent.
+        query_tile = [
+            min(tile, cap) if dim > kernel or is_axis_causal else tile
+            for tile, cap, dim, kernel, is_axis_causal in zip(query_tile, (2, 6, 6), dims, kernels, causal, strict=True)
+        ]
+    tile_t, tile_h, tile_w = query_tile
 
     groups: dict[
         tuple[

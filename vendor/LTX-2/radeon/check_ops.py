@@ -5,6 +5,7 @@ Without it, this is a kernel-independent regression test of the indexing and mas
 """
 import argparse
 from importlib.metadata import version
+from unittest.mock import patch
 
 import torch
 from ltx_core.model.transformer.attention import RadeonSdpaAttention, automatic_attention
@@ -37,6 +38,51 @@ def check_attention(device: torch.device, dtype: torch.dtype) -> None:
         assert actual.device == q.device
 
 
+def check_packed_attention(device: torch.device, dtype: torch.dtype) -> None:
+    """Exercise the production packed branch on CPU or HIP and compare with community.10 math SDPA."""
+    torch.manual_seed(395)
+    batch, heads, queries, keys, width = 2, 3, 29, 37, 32
+    attention = RadeonSdpaAttention()
+    attention.score_elements = 3 * batch * heads * keys
+    packed_limit = 2 * attention.score_elements
+    q = torch.randn(batch, queries, heads * width, device=device, dtype=dtype)
+    k = torch.randn(batch, keys, heads * width, device=device, dtype=dtype)
+    v = torch.randn_like(k)
+    paired = torch.rand(batch, queries, keys, device=device) > 0.3
+    paired[:, 0, :] = False  # Includes a completely masked query.
+    bias = torch.randn(1, heads, queries, keys, device=device, dtype=dtype)
+    functional = torch.nn.functional
+    sdpa = functional.scaled_dot_product_attention
+    for mask in (None, paired, paired[:, :1], bias):
+        with patch.object(attention, "_packed_score_limit", return_value=0):
+            reference = attention(q, k, v, heads, mask)
+        with patch.object(attention, "_packed_score_limit", return_value=packed_limit), \
+             patch.object(functional, "scaled_dot_product_attention", wraps=sdpa) as calls:
+            actual = attention(q, k, v, heads, mask)
+        assert actual.dtype == q.dtype and actual.shape == q.shape
+        torch.testing.assert_close(actual, reference, rtol=0.002, atol=0.002 if dtype == torch.bfloat16 else 2e-5)
+        assert actual.isfinite().all()
+        assert len(calls.call_args_list) == 5
+        for operand in (1, 2):
+            tiled_inputs = [call.args[operand] for call in calls.call_args_list]
+            assert all(t.dtype == torch.float32 and t.is_contiguous() for t in tiled_inputs)
+            assert len({t.data_ptr() for t in tiled_inputs}) == 1
+    run_tile = attention._tiled
+    def simulate_pressure(*args, packed):
+        if packed:
+            raise torch.OutOfMemoryError("synthetic allocation pressure")
+        return run_tile(*args, packed=False)
+    with patch.object(attention, "_packed_score_limit", return_value=packed_limit), \
+         patch.object(attention, "_tiled", side_effect=simulate_pressure):
+        recovered = attention(q, k, v, heads, bias)
+    torch.testing.assert_close(recovered, reference, rtol=0, atol=0)
+    kv_elements = k.numel() + v.numel()
+    base_scratch = kv_elements * 4 + attention.score_elements * 12
+    assert attention._score_limit_for_budget(base_scratch - 1, kv_elements) == 0
+    assert attention._score_limit_for_budget(base_scratch, kv_elements) == attention.score_elements
+    assert attention._score_limit_for_budget(100 * base_scratch, kv_elements) == 8 * attention.score_elements
+
+
 def check_neighborhood(device: torch.device) -> None:
     torch.manual_seed(5331)
     shape = (1, 2, 3, 4, 2, 8)
@@ -67,6 +113,8 @@ def main() -> None:
         assert effective.attention == NAttentionKind.EAGER_SDPA and not effective.compile_blocks
     check_attention(device, torch.float32)
     check_attention(device, torch.bfloat16)
+    check_packed_attention(device, torch.float32)
+    check_packed_attention(device, torch.bfloat16)
     check_neighborhood(device)
     print(f"PASS: masked and unmasked, FP32 and BF16 denoising and DiffVAE neighborhood attention. "
           f"device={device}; ltx-core={version('ltx-core')}; torch={torch.__version__}")

@@ -10,8 +10,8 @@ from tempfile import TemporaryDirectory
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 WHEELS = {
     "ltx-core": (
-        "ltx_core-1.6.0+radeon1-py3-none-any.whl",
-        "c5e53be1394b97607a0d29a68eb566558819ce239e98fc882aeefe6db9cb7c44",
+        "ltx_core-1.6.0+radeon2-py3-none-any.whl",
+        "1de457a183baff7e581ed03c221debe42c35ff9ef1bacec63ccbdaa1e54ad121",
     ),
     "ltx-pipelines": (
         "ltx_pipelines-1.6.0-py3-none-any.whl",

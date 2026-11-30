@@ -2,9 +2,23 @@
 
 Original LTX Desktop by Lightricks. Community fork by Peter Beery / SpaceSpeak.com. The fork ships online installers for native Apple silicon, Windows x64 and Ubuntu x86-64. Windows supports NVIDIA CUDA and the gfx1151 Radeon 8040S, 8050S and 8060S in the Ryzen AI Max family. Existing AMD installations keep their app name, installation location and user data.
 
-The Windows x64, Apple silicon and Ubuntu NVIDIA online installers in this release are all **1.3.3-community.10**. Each app shows its installed version beneath the startup title.
+The Windows x64, Apple silicon and Ubuntu NVIDIA online installers in this release are all **1.3.3-community.11**. Each app shows its installed version beneath the startup title.
 
 Completed video previews show the actual elapsed time for the successful generation attempt, for example **Gen time: 14m 22sec**. Timing starts when the worker takes the job and includes prompt preparation, rendering and encoding. Time spent in the queue is excluded. Saved videos with start and finish timestamps also show this label when reopened. Videos without recorded timing keep their existing preview details.
+
+## Native Radeon video rendering in community.11
+
+On the Windows Radeon 8040S, 8050S and 8060S, long native LTX renders can spend most of their time in two GPU operations. The denoiser now packs its keys and values once per long attention call and reuses them across batches of queries. The batch size follows available GPU memory, with the previous bounded implementation available under pressure. The diffusion video decoder keeps each query's trained attention neighborhood and computes fewer scores that the neighborhood mask would discard. These changes preserve the frame count, output size, denoising schedule and model selection.
+
+On a Radeon 8060S, a community.10 native image-to-video job produced 481 frames at 576×576 and 24 fps in 2h 26m 25sec. Its three full-resolution denoising steps took 78m 32sec, and the video decoder stage took about 40 minutes. On a representative 10×36×36 decoder feature grid with a 3×7×7 neighborhood, the new tile plan computes 5,645,376 query–key scores per head versus 22,044,960 with the previous plan (74.4% fewer). This measures work in that operation. New and reference attention outputs have been checked numerically. End-to-end timing and visual quality on that workload have yet to be measured on community.11.
+
+For an optional GPU timing and numerical check, close the app and run the following in PowerShell after installing the Windows update. It uses synthetic data and the installed native runtime, prints separate denoiser and decoder timings, and saves them to `%LOCALAPPDATA%\LTXDesktopAMD\logs\native-radeon-timing.txt`.
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\LTXDesktopAMD\application\AMD-Diagnostics.cmd" --native-timing
+```
+
+For authored native image-to-video jobs with a single start image, automatic local prompt enhancement now preserves the requested action and uses the selected camera direction and clip timing when available. When the request leaves the camera unspecified, the rewrite asks to preserve the opening framing and avoid adding repetitive gestures. Use **Settings → General → Generation → Auto-enhance on local generation** to choose whether the app rewrites a typed prompt. The same guidance ships on all three desktop platforms.
 
 ## Deployment differences in this release
 
@@ -41,7 +55,7 @@ Version 1.3.3 includes upstream Keyframes, a shorter context option for faster E
 On an M5 Pro, run the Mac installer from Finder in macOS. The Windows installer recognizes the Parallels Display Adapter as an API-only device. Native macOS uses PyTorch Metal (MPS) and the Mac’s unified memory.
 
 1. Check **Apple menu → About This Mac** for the chip, memory and macOS version. Local generation needs macOS 26 or later and at least 24 GiB of unified memory. Lightricks recommends 32 GB or more. Allow at least 100 GB of free storage for local models. Macs with macOS 14 or 15, or less than 24 GiB of memory, can use the app in API mode. [Upstream Mac requirements](https://github.com/Lightricks/LTX-Desktop#system-requirements)
-2. Quit the SpaceSpeak app if it is running. Download **LTX-Desktop-1.3.3-community.10-Apple-Silicon-Online-Setup.zip** and double-click the ZIP to extract it. Open **LTX Desktop - SpaceSpeak Setup** and double-click **Install LTX Desktop.command**. Keep the extracted folder together during setup. Setup verifies and reuses the official 836 MB Mac archive from an earlier attempt when available. It preserves the signed Electron frameworks and helpers, checks the finished bundle and tests Metal on an eligible Mac before activating the installation.
+2. Quit the SpaceSpeak app if it is running. Download **LTX-Desktop-1.3.3-community.11-Apple-Silicon-Online-Setup.zip** and double-click the ZIP to extract it. Open **LTX Desktop - SpaceSpeak Setup** and double-click **Install LTX Desktop.command**. Keep the extracted folder together during setup. Setup verifies and reuses the official 836 MB Mac archive from an earlier attempt when available. It preserves the signed Electron frameworks and helpers, checks the finished bundle and tests Metal on an eligible Mac before activating the installation.
 3. Open **LTX Desktop - SpaceSpeak** in your home **Applications** folder. Open **Settings → Models** to download a native LTX model. The Mac build supports native LTX 2.5 Fast and 2.3 Fast. For H3, select a MiniMax entry in **Settings → Models**, review the license, then use the setup button to prepare the worker and download the weights. See the deployment table above for the Windows-only renderers.
 4. For a first local test, pick **LTX 2.5 Fast**, a five-second clip and a low resolution. The app stores its community profile under `~/Library/Application Support/LTXDesktopSpaceSpeak`.
 
@@ -70,7 +84,7 @@ The extracted installer also includes `check_h3_m5_kernel.py`. Once the app’s 
 On an x86-64 PC running Ubuntu 22.04 or later, install the NVIDIA driver and download the Linux online installer. From your Downloads folder, run it as your regular desktop user. The system asks for permission when it installs the Debian package.
 
 ```bash
-python3 LTX-Desktop-1.3.3-community.10-Linux-amd64-Online-Setup.zip
+python3 LTX-Desktop-1.3.3-community.11-Linux-amd64-Online-Setup.zip
 ```
 
 Open **LTX Desktop - SpaceSpeak** from the applications menu. First launch downloads the pinned Linux runtime. Under **Settings → Models**, choose a native LTX model. MiniMax H3 setup is also available in this panel. The Ubuntu package includes the private ComfyUI core and downloads the matching Linux worker dependencies on first setup. [Upstream Linux requirements](https://github.com/Lightricks/LTX-Desktop#system-requirements)
@@ -91,7 +105,7 @@ The launch screen and Home identify this as a community fork and name the platfo
 
 ### Check the Radeon speedup on your own GPU
 
-1. Quit LTX Desktop and run the **community.10** Windows online installer. Start the **LTX-managed engine** once. Existing private engines upgrade their core on startup and reuse downloaded models.
+1. Quit LTX Desktop and run the **community.11** Windows online installer. Start the **LTX-managed engine** once. Existing private engines upgrade their core on startup and reuse downloaded models.
 2. Open `%LOCALAPPDATA%\LTXDesktopAMD\managed-comfy\worker.log`. Look for both `Using pytorch attention` and `Radeon gfx1151 SDPA layout optimization available`. Together they confirm the worker selected the eligible path. Smaller attention calls can still use their original layout.
 3. For a direct timing comparison, close LTX Desktop, open PowerShell and run the two lines below. The installed diagnostic uses synthetic tensors, checks the results for numerical agreement, and reports the local time with and without the optimization. It requires no model download. A full video render also includes model loading, sampling and audio/video decoding.
 
@@ -128,14 +142,14 @@ A fresh FL2VA Base or Ref2VA download needs **51.53 GB** on Windows or Linux and
 
 ## Publish this code to your GitHub fork
 
-**Updating Peter's existing fork with community.10.** Extract the community.10 compact source ZIP into a new directory. Open PowerShell in the extracted repository and run the commands below. The ZIP includes the `spacespeak-gpu` branch, its release tag and the fork's GitHub remote. Check that `origin` points to `pbeery1live/LTX-Desktop` and that `git tag --points-at HEAD` shows `v1.3.3-community.10` before pushing. If Git reports that the remote branch has advanced, fetch and review the new commits before publishing.
+**Updating Peter's existing fork with community.11.** Extract the community.11 compact source ZIP into a new directory. Open PowerShell in the extracted repository and run the commands below. The ZIP includes the `spacespeak-gpu` branch, its release tag and the fork's GitHub remote. Check that `origin` points to `pbeery1live/LTX-Desktop` and that `git tag --points-at HEAD` shows `v1.3.3-community.11` before pushing. If Git reports that the remote branch has advanced, fetch and review the new commits before publishing.
 
 ```powershell
 git remote -v
 git status --short --branch
 git tag --points-at HEAD
 git push origin spacespeak-gpu
-git push origin v1.3.3-community.10
+git push origin v1.3.3-community.11
 ```
 
 To distribute the installers on GitHub, open **Releases → Draft a new release**, select the tag you just pushed, and attach the Windows EXE, Mac ZIP and Ubuntu ZIP listed above. Attach the compact source ZIP for users who want the ready-to-push checkout.
@@ -170,7 +184,7 @@ On x86-64 Linux with the source assets restored, Node 24, pnpm from Corepack and
 ```bash
 (cd app && corepack pnpm install --frozen-lockfile && corepack pnpm run build:frontend && corepack pnpm exec electron-builder --linux deb --x64 --config electron-builder.linux.cjs --publish never)
 curl -fL --retry 3 -o LTX-Desktop-amd64.deb https://github.com/Lightricks/LTX-Desktop/releases/download/v1.3.3/LTX-Desktop-amd64.deb
-python3 linuxwork/build_online.py --upstream-deb LTX-Desktop-amd64.deb --deb app/release/LTX-Desktop-SpaceSpeak-1.3.3-community.10-amd64.deb --output LTX-Desktop-1.3.3-community.10-Linux-amd64-Online-Setup.zip
+python3 linuxwork/build_online.py --upstream-deb LTX-Desktop-amd64.deb --deb app/release/LTX-Desktop-SpaceSpeak-1.3.3-community.11-amd64.deb --output LTX-Desktop-1.3.3-community.11-Linux-amd64-Online-Setup.zip
 python3 -B linuxwork/test_online.py
 ```
 

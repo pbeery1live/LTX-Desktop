@@ -4,3 +4,4 @@
 *.nsi text eol=lf
 *.whl binary
 *.tar.gz binary
+setupwork/src/AMD-Diagnostics.cmd text eol=crlf

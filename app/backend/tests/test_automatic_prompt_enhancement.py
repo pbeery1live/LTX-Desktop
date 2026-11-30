@@ -146,6 +146,37 @@ class TestLocalVideoAlwaysEnhances:
         assert len(fake_services.prompt_enhancer_pipeline.enhance_i2v_calls) == 1
         assert fake_services.fast_video_pipeline.generate_calls[0]["prompt"] == "a long descriptive caption"
 
+    def test_plain_i2v_enhancement_respects_the_selected_camera_and_clip_pacing(
+        self, client, test_state, fake_services, create_fake_model_files, make_test_image, tmp_path
+    ):
+        create_fake_model_files(include_prompt_enhancer=True)
+        test_state.state.app_settings.use_local_text_encoder = True
+        opening = tmp_path / "opening.png"
+        opening.write_bytes(make_test_image().getvalue())
+        r = client.post("/api/generate", json={
+            **_T2V_JSON, "imagePath": str(opening), "cameraMotion": "dolly_out",
+        })
+        assert r.status_code == 200
+        instruction = fake_services.prompt_enhancer_pipeline.enhance_i2v_calls[0]["system_prompt"]
+        assert "dolly out" in instruction and "camera pulling back" in instruction
+        assert "5 seconds at 24 fps" in instruction
+        assert "preserve the opening framing" in instruction
+
+    def test_two_endpoint_i2v_keeps_its_interpolation_guidance(
+        self, client, test_state, fake_services, create_fake_model_files, make_test_image, tmp_path
+    ):
+        _install_local_enhancer(test_state, create_fake_model_files)
+        opening, closing = tmp_path / "opening.png", tmp_path / "closing.png"
+        for path in (opening, closing):
+            path.write_bytes(make_test_image().getvalue())
+        r = client.post("/api/generate", json={
+            **_T2V_JSON, "imagePath": str(opening), "lastImagePath": str(closing),
+        })
+        assert r.status_code == 200
+        call = fake_services.prompt_enhancer_pipeline.enhance_i2v_calls[0]
+        assert call["last_image_path"] == str(closing)
+        assert call["system_prompt"] is None  # 2.3's provider-supplied guidance for this pair
+
     def test_typed_a2v_prompt_is_enhanced(
         self, client, test_state, fake_services, create_fake_model_files, tmp_path
     ):

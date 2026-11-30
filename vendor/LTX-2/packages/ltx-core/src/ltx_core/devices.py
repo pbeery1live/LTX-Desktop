@@ -12,12 +12,24 @@ from __future__ import annotations
 
 import gc
 import logging
+import re
 
 import torch
 
 logger = logging.getLogger(__name__)
 
 DeviceSpec = torch.device | None
+
+
+def is_gfx1151(device: torch.device) -> bool:
+    """Identify the actual HIP device, including Windows drivers that omit gcnArchName."""
+    if device.type != "cuda" or not torch.version.hip:
+        return False
+    props = torch.cuda.get_device_properties(device)
+    arch = (getattr(props, "gcnArchName", "") or "").split(":")[0].lower()
+    if arch:
+        return arch == "gfx1151"
+    return bool(re.search(r"\bradeon(?:\(tm\))?\s+(?:8040s|8050s|8060s)\b", props.name, re.IGNORECASE))
 
 
 def is_mps_available() -> bool:

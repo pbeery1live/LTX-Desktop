@@ -261,10 +261,10 @@
       "size": 148102
     },
     {
-      "filename": "ltx_core-1.6.0+radeon1-py3-none-any.whl",
+      "filename": "ltx_core-1.6.0+radeon2-py3-none-any.whl",
       "url": null,
-      "sha256": "c5e53be1394b97607a0d29a68eb566558819ce239e98fc882aeefe6db9cb7c44",
-      "size": 520258
+      "sha256": "1de457a183baff7e581ed03c221debe42c35ff9ef1bacec63ccbdaa1e54ad121",
+      "size": 522001
     },
     {
       "filename": "ltx_pipelines-1.6.0-py3-none-any.whl",

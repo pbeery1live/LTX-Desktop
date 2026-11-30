@@ -1,4 +1,5 @@
 import functools
+import logging
 import sys
 from dataclasses import dataclass, field
 from enum import Enum
@@ -7,6 +8,7 @@ from typing import Protocol
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
+from ltx_core.devices import cuda_activation_budget_bytes, is_gfx1151
 from ltx_core.model.transformer.rope import LTXRopeType, apply_rotary_emb
 
 
@@ -105,7 +107,63 @@ class RadeonSdpaAttention(AttentionCallable):
     """
 
     score_elements = 2**24
-    label = "ROCm SDPA (query tiled)"
+    label = "ROCm math SDPA (adaptive query tiles)"
+    _max_scratch = 2 * 1024**3
+
+    def _packed_score_limit(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> int:
+        """Return zero to use the original layout; count both packed tensors and score buffers."""
+        if q.dtype not in (torch.bfloat16, torch.float16, torch.float32) or not is_gfx1151(q.device):
+            return 0
+        # Under the optional half-reduction setting the original backend may accumulate
+        # at the input precision. Keep that path and its precision semantics intact.
+        if torch.backends.cuda.fp16_bf16_reduction_math_sdp_allowed():
+            return 0
+        try:
+            budget = min(self._max_scratch, cuda_activation_budget_bytes(q.device) // 8)
+        except (AttributeError, RuntimeError):
+            return 0
+        return self._score_limit_for_budget(budget, k.numel() + v.numel())
+
+    def _score_limit_for_budget(self, budget: int, kv_elements: int) -> int:
+        # Float32 K/V, then three float32 score buffers (including transient workspace).
+        limit = (budget - 4 * kv_elements) // 12
+        return min(8 * self.score_elements, limit) if limit >= self.score_elements else 0
+
+    @staticmethod
+    @functools.lru_cache(maxsize=2)
+    def _log_layout(packed: bool) -> None:
+        logging.getLogger(__name__).info(
+            "Native Radeon long-sequence attention: %s",
+            "FP32 K/V packed once, headroom-bounded query tiles" if packed else
+            "original bounded tiles after allocation pressure",
+        )
+
+    @staticmethod
+    def _tiled(
+        q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, mask: torch.Tensor | None,
+        score_limit: int, packed: bool,
+    ) -> torch.Tensor:
+        batch, heads, queries, _ = q.shape
+        stride = max(1, score_limit // (batch * heads * k.shape[-2]))
+        output = torch.empty_like(q)
+        if packed:
+            # Default math SDPA promotes BF16/FP16 internally. Perform K/V promotion
+            # and head-major packing once so every query tile can reuse the same storage.
+            k = k.to(dtype=torch.float32, memory_format=torch.contiguous_format).contiguous()
+            v = v.to(dtype=torch.float32, memory_format=torch.contiguous_format).contiguous()
+        with sdpa_kernel(SDPBackend.MATH):
+            for start in range(0, queries, stride):
+                end = min(start + stride, queries)
+                tile_mask = mask[..., start:end, :] if mask is not None and mask.size(-2) != 1 else mask
+                qt = q[:, :, start:end, :]
+                if packed:
+                    qt = qt.float()
+                    if tile_mask is not None and tile_mask.is_floating_point():
+                        tile_mask = tile_mask.float()
+                output[:, :, start:end, :] = torch.nn.functional.scaled_dot_product_attention(
+                    qt, k, v, attn_mask=tile_mask,
+                )
+        return output
 
     def __call__(
         self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, heads: int, mask: torch.Tensor | None = None
@@ -118,16 +176,19 @@ class RadeonSdpaAttention(AttentionCallable):
                 mask = mask.unsqueeze(0)
             if mask.ndim == 3:
                 mask = mask.unsqueeze(1)
-        stride = max(1, self.score_elements // (batch * heads * k.shape[-2]))
-        output = torch.empty_like(q)
-        with sdpa_kernel(SDPBackend.MATH):
-            for start in range(0, queries, stride):
-                end = min(start + stride, queries)
-                # A singleton query dimension in the mask broadcasts over all tiles.
-                tile_mask = mask[..., start:end, :] if mask is not None and mask.size(-2) != 1 else mask
-                output[:, :, start:end, :] = torch.nn.functional.scaled_dot_product_attention(
-                    q[:, :, start:end, :], k, v, attn_mask=tile_mask,
-                )
+        limit = 0
+        if batch * heads * queries * k.shape[-2] > self.score_elements:
+            limit = self._packed_score_limit(q, k, v)
+        if limit:
+            try:
+                output = self._tiled(q, k, v, mask, limit, packed=True)
+                self._log_layout(True)
+                return output.transpose(1, 2).reshape(batch, queries, channels)
+            except torch.OutOfMemoryError:
+                self._log_layout(False)
+            # Unwind the failed call (and the exception's tensor references) before
+            # retrying this attention operation with the original memory bound.
+        output = self._tiled(q, k, v, mask, self.score_elements, packed=False)
         return output.transpose(1, 2).reshape(batch, queries, channels)
 
 

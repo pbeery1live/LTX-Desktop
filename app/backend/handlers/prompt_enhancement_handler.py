@@ -405,6 +405,7 @@ class PromptEnhancementHandler(StateHandlerBase):
         source_video: SourceVideo | None = None,
         panel_paths: Sequence[str] = (),
         negative_prompt: str = "",
+        single_image_system_prompt: str | None = None,
     ) -> ResolvedGenerationPrompt:
         """The single enhancement policy for prompt-bearing local generation.
 
@@ -479,6 +480,7 @@ class PromptEnhancementHandler(StateHandlerBase):
             source_video=source_video,
             panel_paths=panel_paths,
             negative_prompt=negative_prompt,
+            single_image_system_prompt=single_image_system_prompt,
         )
         return ResolvedGenerationPrompt(enhanced, False, rewritten, False)
 
@@ -636,6 +638,7 @@ class PromptEnhancementHandler(StateHandlerBase):
         source_video: SourceVideo | None = None,
         panel_paths: Sequence[str] = (),
         negative_prompt: str = "",
+        single_image_system_prompt: str | None = None,
     ) -> tuple[str, bool]:
         """Rewrite ``prompt`` on the local enhancer: ``(prompt, rewritten)``.
 
@@ -712,7 +715,7 @@ class PromptEnhancementHandler(StateHandlerBase):
                         ),
                     )
                 else:
-                    system_prompt = self._generation_system_prompt(
+                    system_prompt = single_image_system_prompt or self._generation_system_prompt(
                         loras=loras,
                         image_path=image_path,
                         keyframes=keyframes,

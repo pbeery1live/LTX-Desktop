@@ -2,6 +2,13 @@
 
 Original LTX Desktop by Lightricks. Community fork by Peter Beery / SpaceSpeak.com.
 
+## 1.3.3-community.11 (Windows, Apple silicon and Ubuntu NVIDIA)
+
+- Removed repeated key/value conversions in long native denoiser calls on Windows gfx1151 and reduced discarded attention scores in the diffusion video decoder. The updated Windows runtime includes the `1.6.0+radeon2` core wheel and a model-free comparison under `AMD-Diagnostics.cmd --native-timing`.
+- Grounded automatic local single-start-image prompt rewrites in the supplied photo and authored motion, including explicit camera direction and available timing.
+- Improved Windows checkpoint-drive detection for NVMe and systems where Windows reports numeric storage bus types. The hardware memory thresholds are unchanged.
+- Rebuilt the three online installers. See the deployment table in README.md for the available models and accelerators.
+
 ## 1.3.3-community.10 (Windows, Apple silicon and Ubuntu NVIDIA)
 
 - The startup title displays the installed desktop version.

@@ -120,6 +120,7 @@ from inference.interrupt import GenerationCancelledError, is_cancel_exception
 from services.interfaces import GpuInfo, LTXAPIClient
 from services.ltx_api_client.ltx_api_client import LTXAPIClientError
 from services.ltx_api_client.ltx_api_errors import map_ltx_api_client_error, missing_ltx_api_key_error
+from services.prompt_enhancement.system_prompt import build_authored_i2v_system_prompt
 from inference.patches import diffusion_stage_cache
 from state.app_state_types import AppState
 from state.app_settings import resolved_use_conv_vae, should_video_generate_with_ltx_api
@@ -828,6 +829,13 @@ class VideoGenerationHandler(StateHandlerBase):
                 local_encoding=self._text.should_use_local_encoding(job_model_id),
                 compiled=True,
             )
+            single_image_system_prompt = None
+            if image_path and not (last_image_path or req.keyframes or req.loras or prompt_wrap):
+                single_image_system_prompt = build_authored_i2v_system_prompt(
+                    camera_direction=self.config.camera_motion_prompts.get(req.cameraMotion, ""),
+                    duration=req.duration,
+                    fps=req.fps,
+                )
             resolved_prompt = self._prompt_enhancement.resolve_for_generation(
                 req.prompt,
                 provenance=req.promptProvenance,
@@ -842,6 +850,7 @@ class VideoGenerationHandler(StateHandlerBase):
                 local_model_id=job_model_id,
                 explore_generation=explore_generation,
                 negative_prompt=nag_decision.enhancer_negative,
+                single_image_system_prompt=single_image_system_prompt,
             )
             # Recipe-scoped: applied after enhancement so the LLM rewrites the user
             # scene, then the fixed scaffold wraps the result. None (and thus

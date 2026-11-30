@@ -1,9 +1,8 @@
 """Drive-type probe for the checkpoint volume (Windows Fast DISK routing).
 
 Disk streaming reads ~70 GB per generation: seconds on NVMe, minutes on
-spinning rust. This probe classifies the volume holding the checkpoints so the
-offload decision can tell them apart. Checkpoints live under the app-data tree,
-so the app-data volume answers for them (volume granularity, not the file).
+spinning rust. This probe classifies the supplied checkpoint directory, which
+may be on a different volume from the app-data tree.
 
 Every failure resolves to None: unknown means "not provably fast" downstream.
 Nothing here may raise past ``get_drive_type`` — including on platforms without
@@ -47,8 +46,11 @@ class StorageInfoImpl:
                 return None
             if result is None and system == "Windows":
                 logger.warning(
-                    "Drive-type probe failed on Windows; routing checkpoint volume as non-NVMe"
+                    "Drive type unknown for %s; routing checkpoint volume as non-NVMe",
+                    self._checkpoint_dir,
                 )
+            elif system == "Windows":
+                logger.info("Checkpoint storage for %s: %s", self._checkpoint_dir, result)
             return result
         except Exception:
             logger.debug("Drive-type probe failed", exc_info=True)
@@ -64,8 +66,17 @@ def _drive_letter_for_windows_path(path: Path) -> str | None:
 
 def _powershell_argv_for_drive(drive_letter: str) -> list[str]:
     script = (
-        f"Get-Partition -DriveLetter {drive_letter} | Get-Disk | Get-PhysicalDisk "
-        "| Select-Object BusType, MediaType, FriendlyName | ConvertTo-Json -Compress"
+        f"$disks = @(Get-Partition -DriveLetter {drive_letter} -ErrorAction Stop | "
+        "Get-Disk -ErrorAction Stop); "
+        "if ($disks.Count -ne 1) { return }; "
+        "$disk = $disks[0]; $bus = [string]$disk.BusType; $media = $null; "
+        # MSFT_Disk already exposes the bus. Physical media information is optional
+        # and must be scoped to the same disk, even with multiple drives installed.
+        "if ($bus -notin @('NVMe','17') -and $disk.UniqueId) { "
+        "$physical = @(Get-PhysicalDisk -UniqueId $disk.UniqueId -ErrorAction SilentlyContinue); "
+        "if ($physical.Count -eq 1) { $media = [string]$physical[0].MediaType } }; "
+        "[pscustomobject]@{ BusType=$bus; MediaType=$media; FriendlyName=$disk.FriendlyName } "
+        "| ConvertTo-Json -Compress"
     )
     return ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
 
@@ -109,15 +120,16 @@ def _parse_powershell_drive_type(output: str) -> DriveType | None:
     bus = fields.get("BusType")
     media = fields.get("MediaType")
     friendly = fields.get("FriendlyName")
-    bus_name = bus.strip().lower() if isinstance(bus, str) else ""
-    media_name = media.strip().lower() if isinstance(media, str) else ""
+    # CIM providers can expose the enum labels or their underlying integer values.
+    bus_name = str(bus).strip().lower()
+    media_name = str(media).strip().lower()
     friendly_name = friendly.strip() if isinstance(friendly, str) else ""
     result: DriveType | None = None
-    if bus_name == "nvme":
+    if bus_name in ("nvme", "17"):
         result = "nvme"
-    elif media_name == "ssd":
+    elif media_name in ("ssd", "4"):
         result = "ssd"
-    elif media_name == "hdd":
+    elif media_name in ("hdd", "3"):
         result = "hdd"
     logger.debug(
         "Drive-type probe: BusType=%s MediaType=%s FriendlyName=%s -> %s",

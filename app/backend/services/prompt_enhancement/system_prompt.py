@@ -117,6 +117,29 @@ def _clip_timing_line(duration: int | float | None, fps: int | float | None) -> 
     return None
 
 
+def build_authored_i2v_system_prompt(*, camera_direction: str, duration: int | None, fps: int) -> str:
+    """Caption one opening still and an authored action for automatic native generation."""
+    instructions = (
+        "Write a visual and audio caption for the video requested by the user. The supplied image "
+        "is the opening frame. Ground the subject's appearance, setting, lighting and initial "
+        "framing in that image. Describe the requested action in order, including its natural "
+        "consequences. Preserve those visual details unless the request calls for a change. "
+        "Follow requested camera movement, framing changes, edits, sound and silence. When a "
+        "camera move or cut is unspecified, preserve the opening framing and viewpoint. Avoid "
+        "adding pans, zooms, repetitive gestures or unrelated actions to fill time. Describe "
+        "sounds supported by the requested action or setting. Include spoken words or music "
+        "only when requested or implied, and keep supplied dialogue verbatim. A creative or "
+        "stylistic direction from the user is part of the request. Return only one concise, "
+        "natural paragraph in present tense."
+    )
+    timing = _clip_timing_line(duration, fps)
+    if timing:
+        instructions += f" {timing} Pace the requested action within that duration."
+    if camera_direction:
+        instructions += f" The user selected this camera direction: {camera_direction.lstrip(', ')}."
+    return instructions
+
+
 def build_i2v_user_prompt_text(
     prompt: str,
     *,
